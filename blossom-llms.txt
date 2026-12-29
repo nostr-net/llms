@@ -1,0 +1,120 @@
+# Blossom Media Upload (BUD-01, BUD-02, BUD-11, NIP-B7)
+
+Blossom stores blobs on HTTP servers and addresses them by SHA-256. Nostr keys authorize uploads. Specs: [Blossom BUDs](https://github.com/hzrd149/blossom), [NIP-B7](https://github.com/nostr-protocol/nips/blob/master/B7.md).
+
+## Server rules (BUD-01)
+
+- Endpoints live at the domain root, for example `https://cdn.example.com/upload`.
+- Responses must include `Access-Control-Allow-Origin: *`.
+- `GET /<sha256>` returns the blob. An optional file extension such as `.png` is allowed.
+- `HEAD /<sha256>` returns the same metadata without a body.
+- `OPTIONS` on a recognized path advertises supported methods in both `Allow` and `Access-Control-Allow-Methods`.
+- Clients should verify that downloaded bytes hash to the requested SHA-256.
+
+## Upload (BUD-02)
+
+`PUT /upload` with the raw bytes in the body.
+
+Recommended headers:
+
+- `Content-Type`
+- `Content-Length`
+- optional `X-SHA-256` with the lowercase hex hash of the body
+- `Authorization: Nostr <base64url event>` when the server requires auth
+
+Success:
+
+- `201 Created` for a new blob
+- `200 OK` if the blob already exists
+
+Both return a blob descriptor:
+
+```json
+{
+  "url": "https://cdn.example.com/<sha256>.png",
+  "sha256": "<64-char hex>",
+  "size": 184292,
+  "type": "image/png",
+  "uploaded": 1725105921
+}
+```
+
+The `url` must include a file extension.
+
+## Authorization (BUD-11)
+
+Authorization is a signed kind `24242` event:
+
+- `content` is a human-readable reason, for example `Upload Blob`
+- `expiration` tag is required and must be in the future
+- `t` tag is `get`, `upload`, `list`, `delete`, or `media`
+- optional `server` tags scope the token to hostnames such as `cdn.example.com`
+- optional `x` tags scope the token to blob hashes
+
+Encode the event as base64url without padding and send `Authorization: Nostr <token>`.
+
+`PUT /upload` uses `t=upload`. If `x` tags are present they must match the uploaded hash.
+
+## User server lists (NIP-B7 / BUD-03)
+
+Users publish kind `10063` with `server` tags:
+
+```json
+{
+  "kind": 10063,
+  "tags": [
+    ["server", "https://blossom.example"],
+    ["server", "https://cdn.example.com"]
+  ],
+  "content": ""
+}
+```
+
+If a media URL ending in a 64-character hash is gone, look up the same hash on the author's other Blossom servers.
+
+## Minimal upload with nostr-tools 2.27
+
+```javascript
+import { generateSecretKey, finalizeEvent } from 'nostr-tools/pure'
+
+const sk = generateSecretKey()
+const bytes = new Uint8Array(await file.arrayBuffer())
+const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
+  .map((b) => b.toString(16).padStart(2, '0'))
+  .join('')
+
+const auth = finalizeEvent({
+  kind: 24242,
+  created_at: Math.floor(Date.now() / 1000),
+  tags: [
+    ['t', 'upload'],
+    ['x', hash],
+    ['expiration', String(Math.floor(Date.now() / 1000) + 300)],
+  ],
+  content: 'Upload Blob',
+}, sk)
+
+const token = btoa(JSON.stringify(auth)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+
+const res = await fetch('https://cdn.example.com/upload', {
+  method: 'PUT',
+  headers: {
+    Authorization: `Nostr ${token}`,
+    'Content-Type': file.type || 'application/octet-stream',
+    'X-SHA-256': hash,
+  },
+  body: bytes,
+})
+
+const descriptor = await res.json()
+```
+
+Use `descriptor.url` in notes, `imeta` tags, or kind `1063` file metadata.
+
+## Client checklist
+
+- Hash the exact bytes you upload.
+- Keep auth tokens short-lived.
+- Scope tokens with `server` and `x` when possible.
+- After upload, publish the returned URL; do not invent a path.
+- On download, check SHA-256 before rendering untrusted media.

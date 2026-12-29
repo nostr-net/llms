@@ -1,0 +1,1168 @@
+# Nostr llms-full.txt
+
+Concatenated Nostr guides for agents that want the full collection in one file.
+The canonical table of contents is llms.txt.
+
+<!-- source: nips/core-llms.txt -->
+
+# Core Nostr NIPs Cheat Sheet
+
+One-shot reference for the NIPs most applications need. Protocol keys, event IDs, and signatures are lowercase hex. NIP-19 bech32 strings are for display and sharing only.
+
+Sources: [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md), [NIP-05](https://github.com/nostr-protocol/nips/blob/master/05.md), [NIP-07](https://github.com/nostr-protocol/nips/blob/master/07.md), [NIP-19](https://github.com/nostr-protocol/nips/blob/master/19.md), [NIP-42](https://github.com/nostr-protocol/nips/blob/master/42.md), [NIP-44](https://github.com/nostr-protocol/nips/blob/master/44.md), [NIP-46](https://github.com/nostr-protocol/nips/blob/master/46.md), [NIP-47](https://github.com/nostr-protocol/nips/blob/master/47.md), [NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md), [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md), [NIP-65](https://github.com/nostr-protocol/nips/blob/master/65.md).
+
+## NIP-01: events, filters, relay messages
+
+An event is the only object on the wire:
+
+```json
+{
+  "id": "<sha256 of the serialized event>",
+  "pubkey": "<32-byte hex>",
+  "created_at": 1735689600,
+  "kind": 1,
+  "tags": [["e", "<event-id>", "wss://relay.example.com"], ["p", "<pubkey>"]],
+  "content": "hello",
+  "sig": "<64-byte hex schnorr signature>"
+}
+```
+
+Serialize `[0, pubkey, created_at, kind, tags, content]` as compact UTF-8 JSON, then SHA-256 the bytes. Sign that hash with BIP-340 schnorr over secp256k1.
+
+Kind ranges:
+
+- regular: `1000 <= n < 10000`, plus `1`, `2`, and `4..44`
+- replaceable: `10000 <= n < 20000`, plus `0` and `3`
+- ephemeral: `20000 <= n < 30000`
+- addressable: `30000 <= n < 40000`, keyed by `kind` + `pubkey` + `d` tag
+
+Client to relay: `EVENT`, `REQ`, `CLOSE`. Relay to client: `EVENT`, `OK`, `EOSE`, `CLOSED`, `NOTICE`. NIP-42 adds `AUTH`. NIP-45 adds `COUNT`.
+
+A filter ANDs its fields. Multiple filters in one `REQ` are ORed. Empty lists match nothing. `ids`, `authors`, `#e`, and `#p` must be 64-character lowercase hex. `limit` applies only to the stored-event query. `limit: 0` means "no stored events, stay subscribed".
+
+Common kinds: `0` metadata, `1` text note, `3` follow list, `5` deletion, `6` repost, `7` reaction.
+
+## NIP-05: DNS identifiers
+
+Kind `0` content may include `"nip05": "bob@example.com"`. Fetch `https://example.com/.well-known/nostr.json?name=bob`. The `names.bob` value must be the lowercase hex pubkey. Optional `relays` maps pubkey to relay URLs. Do not follow HTTP redirects. `_@example.com` may be displayed as `example.com`. Always follow the pubkey, not the identifier.
+
+## NIP-07: `window.nostr`
+
+Browser extensions expose:
+
+```javascript
+await window.nostr.getPublicKey() // hex pubkey
+await window.nostr.signEvent({ created_at, kind, tags, content })
+await window.nostr.nip44.encrypt(pubkey, plaintext) // optional
+await window.nostr.nip44.decrypt(pubkey, ciphertext) // optional
+```
+
+`nip04.encrypt` / `nip04.decrypt` are optional and deprecated. Prefer NIP-44.
+
+## NIP-19: bech32 entities
+
+- `npub` public key, `nsec` secret key, `note` event id
+- `nprofile` pubkey plus optional relay TLVs
+- `nevent` event id plus optional relays, author, kind
+- `naddr` addressable coordinate: identifier, relays, author, kind
+
+Never put bech32 strings in NIP-01 events, filters, or NIP-05 JSON.
+
+## NIP-42: relay authentication
+
+Relay: `["AUTH", "<challenge>"]`. Client replies with a signed kind `22242` event tagged `["relay", "<url>"]` and `["challenge", "<challenge>"]`. Relays answer with `OK`. Prefixes: `auth-required:` and `restricted:`. Kind `22242` is ephemeral and must not be broadcast.
+
+## NIP-44: versioned encryption
+
+Use version `0x02`: ECDH, HKDF, padding, ChaCha20, HMAC-SHA256, base64. This encrypts payloads inside signed events. It is not a drop-in replacement for NIP-04 DMs. Prefer NIP-17 for private messages.
+
+Typical library shape:
+
+```javascript
+const conversationKey = nip44.v2.utils.getConversationKey(secretKey, peerPubkeyHex)
+const payload = nip44.v2.encrypt(plaintext, conversationKey)
+const plaintext2 = nip44.v2.decrypt(payload, conversationKey)
+```
+
+## NIP-46: remote signing (bunker)
+
+Clients and bunkers exchange kind `24133` events whose content is NIP-44 encrypted JSON-RPC-like messages.
+
+Connection tokens:
+
+- bunker-initiated: `bunker://<remote-signer-pubkey>?relay=wss://...&secret=...`
+- client-initiated: `nostrconnect://<client-pubkey>?relay=wss://...&secret=...`
+
+After `connect`, call `get_public_key` to learn the user pubkey. The remote-signer pubkey and user pubkey may differ. Methods include `sign_event`, `nip44_encrypt`, `nip44_decrypt`, `ping`, `switch_relays`, and `logout`.
+
+## NIP-47: Nostr Wallet Connect
+
+Connection URI: `nostr+walletconnect://<wallet-pubkey>?relay=wss://...&secret=<client-secret-hex>`.
+
+Kinds: `13194` info, `23194` request, `23195` response. Prefer `nip44_v2`. Absence of an `encryption` tag means legacy NIP-04. Core methods: `pay_invoice`, `make_invoice`, `lookup_invoice`, `get_balance`, `get_info`. Amounts are millisatoshis.
+
+## NIP-57: Lightning zaps
+
+1. Resolve the recipient LNURL from profile `lud16` or a `zap` tag.
+2. Require `allowsNostr: true` and a valid `nostrPubkey`.
+3. Sign a kind `9734` zap request. Do not publish it to relays.
+4. GET the LNURL `callback` with `amount` (millisats), `nostr` (URI-encoded event JSON), and `lnurl`.
+5. Pay the returned bolt11 invoice.
+6. The LNURL server publishes a kind `9735` receipt to the request's `relays`.
+7. Validate receipts: receipt pubkey must equal `nostrPubkey`; invoice amount must match the request `amount` when present.
+
+## NIP-59: gift wrap
+
+Three layers:
+
+- rumor: unsigned event
+- seal: kind `13`, empty tags, NIP-44 encrypted rumor, signed by the real author
+- gift wrap: kind `1059` (stored) or `21059` (ephemeral), signed by a one-time key, `p` tag for the recipient
+
+Randomize wrapper `created_at` into the recent past. Publish wraps only to the recipient's inbox relays when possible. NIP-17 private DMs use this envelope with kind `14` rumors and kind `10050` inbox relay lists.
+
+## NIP-65: relay list and outbox model
+
+Kind `10002` advertises relays with `r` tags. No marker means read and write. `read` is where the user reads mentions. `write` is where the user publishes.
+
+Outbox rules:
+
+- to read a user's events, query that user's write relays
+- to read mentions of a user, query that user's read relays
+- to publish, send to the author's write relays and to each tagged user's read relays
+- keep lists small, typically 2-4 relays per category
+
+## Implementation rules for generated apps
+
+- Verify event IDs and signatures before trusting relay data.
+- Use hex in protocol messages.
+- Prefer NIP-44 over NIP-04, NIP-17 over kind `4` DMs, and NIP-07 or NIP-46 over pasting an `nsec` into a web app.
+- Bound every query with kinds, authors, `since`, and `limit`.
+- Treat public relays as untrusted and possibly offline.
+
+<!-- source: nips-llms.txt -->
+
+# Condensed Nostr NIPs Reference
+
+Catalog of commonly used Nostr Implementation Possibilities. For the NIPs required by most one-shot apps, start with [`nips/core-llms.txt`](nips/core-llms.txt). Full specs live in [nostr-protocol/nips](https://github.com/nostr-protocol/nips).
+
+Protocol keys, IDs, and signatures are lowercase hex. NIP-19 bech32 is display-only.
+
+## Core protocol (NIP-01)
+
+Events contain `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, and `sig`. Clients send `EVENT`, `REQ`, and `CLOSE`. Relays send `EVENT`, `OK`, `EOSE`, `CLOSED`, and `NOTICE`.
+
+Kind ranges: regular, replaceable (`0`, `3`, `10000-19999`), ephemeral (`20000-29999`), addressable (`30000-39999`).
+
+## Identity and keys
+
+| NIP | Purpose |
+| --- | --- |
+| 05 | DNS identifiers via `/.well-known/nostr.json` |
+| 06 | BIP-39 mnemonic derivation, path `m/44'/1237'/...` |
+| 07 | `window.nostr` browser signer |
+| 19 | bech32 `npub` `nsec` `note` `nprofile` `nevent` `naddr` |
+| 21 | `nostr:` URI scheme |
+| 46 | Remote signing / bunker, kind `24133` |
+| 49 | Password-encrypted `ncryptsec` |
+| 55 | Android signer application |
+
+## Social and content
+
+| NIP | Kinds / tags | Purpose |
+| --- | --- | --- |
+| 02 | `3` | Follow list |
+| 09 | `5` | Deletion request |
+| 10 | `1` + `e`/`p` | Threads |
+| 18 | `6`, `16` | Reposts |
+| 22 | `1111` | Comments |
+| 23 | `30023`, `30024` | Long-form articles |
+| 25 | `7` | Reactions |
+| 27 | `nostr:` in content | Text references |
+| 30 | `emoji` tag | Custom emoji |
+| 36 | `content-warning` | Sensitive content |
+| 51 | `10000+`, `30000+` | Lists |
+| 92 | `imeta` | Media attachments |
+| 94 | `1063` | File metadata |
+| C7 | `9` | Chat messages |
+| 7D | `11` | Threads |
+
+## Privacy and messaging
+
+| NIP | Purpose |
+| --- | --- |
+| 04 | Deprecated encrypted DMs, kind `4` |
+| 17 | Private DMs using NIP-44 + NIP-59, kinds `14`/`15`, inbox list `10050` |
+| 44 | Versioned encrypted payloads |
+| 59 | Gift wrap, kinds `13`, `1059`, `21059` |
+
+Prefer NIP-17 for new private messaging.
+
+## Relays
+
+| NIP | Purpose |
+| --- | --- |
+| 11 | Relay information document, `Accept: application/nostr+json` |
+| 42 | Client AUTH, kind `22242` |
+| 45 | `COUNT` |
+| 50 | `search` filter field |
+| 65 | Kind `10002` relay list and outbox model |
+| 70 | Protected events, `-` tag |
+| 77 | Negentropy sync |
+
+## Payments and wallets
+
+| NIP | Purpose |
+| --- | --- |
+| 47 | Nostr Wallet Connect, kinds `13194`/`23194`/`23195`, prefer `nip44_v2` |
+| 57 | Zaps, kinds `9734` request and `9735` receipt |
+| 60 | Cashu wallets |
+| 61 | Nutzaps |
+
+## Media, HTTP, and apps
+
+| Spec | Purpose |
+| --- | --- |
+| 98 | HTTP auth, kind `27235`, `Authorization: Nostr <base64 event>` |
+| B7 | Blossom media, kind `10063` server lists |
+| 96 | Legacy HTTP file storage; prefer Blossom for new apps |
+| 78 | Kind `30078` application-specific data |
+| 89 | Application handlers, kinds `31989`/`31990` |
+| 90 | Data Vending Machines, kinds `5000-7000`, marked unrecommended |
+
+## Deprecated or moved
+
+- NIP-04 encrypted DMs: use NIP-17
+- NIP-08 mentions: use NIP-27
+- NIP-20 command results: moved into NIP-01
+- NIP-26 delegated signing: unused by most clients
+- NIP-33 parameterized replaceable events: moved into NIP-01 as addressable events
+
+## Minimal event example
+
+```json
+{
+  "kind": 1,
+  "created_at": 1735689600,
+  "tags": [],
+  "content": "hello nostr"
+}
+```
+
+Sign with a current SDK. Do not hand-roll schnorr or NIP-44 unless you are implementing the cryptography itself.
+
+<!-- source: blossom-llms.txt -->
+
+# Blossom Media Upload (BUD-01, BUD-02, BUD-11, NIP-B7)
+
+Blossom stores blobs on HTTP servers and addresses them by SHA-256. Nostr keys authorize uploads. Specs: [Blossom BUDs](https://github.com/hzrd149/blossom), [NIP-B7](https://github.com/nostr-protocol/nips/blob/master/B7.md).
+
+## Server rules (BUD-01)
+
+- Endpoints live at the domain root, for example `https://cdn.example.com/upload`.
+- Responses must include `Access-Control-Allow-Origin: *`.
+- `GET /<sha256>` returns the blob. An optional file extension such as `.png` is allowed.
+- `HEAD /<sha256>` returns the same metadata without a body.
+- `OPTIONS` on a recognized path advertises supported methods in both `Allow` and `Access-Control-Allow-Methods`.
+- Clients should verify that downloaded bytes hash to the requested SHA-256.
+
+## Upload (BUD-02)
+
+`PUT /upload` with the raw bytes in the body.
+
+Recommended headers:
+
+- `Content-Type`
+- `Content-Length`
+- optional `X-SHA-256` with the lowercase hex hash of the body
+- `Authorization: Nostr <base64url event>` when the server requires auth
+
+Success:
+
+- `201 Created` for a new blob
+- `200 OK` if the blob already exists
+
+Both return a blob descriptor:
+
+```json
+{
+  "url": "https://cdn.example.com/<sha256>.png",
+  "sha256": "<64-char hex>",
+  "size": 184292,
+  "type": "image/png",
+  "uploaded": 1725105921
+}
+```
+
+The `url` must include a file extension.
+
+## Authorization (BUD-11)
+
+Authorization is a signed kind `24242` event:
+
+- `content` is a human-readable reason, for example `Upload Blob`
+- `expiration` tag is required and must be in the future
+- `t` tag is `get`, `upload`, `list`, `delete`, or `media`
+- optional `server` tags scope the token to hostnames such as `cdn.example.com`
+- optional `x` tags scope the token to blob hashes
+
+Encode the event as base64url without padding and send `Authorization: Nostr <token>`.
+
+`PUT /upload` uses `t=upload`. If `x` tags are present they must match the uploaded hash.
+
+## User server lists (NIP-B7 / BUD-03)
+
+Users publish kind `10063` with `server` tags:
+
+```json
+{
+  "kind": 10063,
+  "tags": [
+    ["server", "https://blossom.example"],
+    ["server", "https://cdn.example.com"]
+  ],
+  "content": ""
+}
+```
+
+If a media URL ending in a 64-character hash is gone, look up the same hash on the author's other Blossom servers.
+
+## Minimal upload with nostr-tools 2.27
+
+```javascript
+import { generateSecretKey, finalizeEvent } from 'nostr-tools/pure'
+
+const sk = generateSecretKey()
+const bytes = new Uint8Array(await file.arrayBuffer())
+const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
+  .map((b) => b.toString(16).padStart(2, '0'))
+  .join('')
+
+const auth = finalizeEvent({
+  kind: 24242,
+  created_at: Math.floor(Date.now() / 1000),
+  tags: [
+    ['t', 'upload'],
+    ['x', hash],
+    ['expiration', String(Math.floor(Date.now() / 1000) + 300)],
+  ],
+  content: 'Upload Blob',
+}, sk)
+
+const token = btoa(JSON.stringify(auth)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+
+const res = await fetch('https://cdn.example.com/upload', {
+  method: 'PUT',
+  headers: {
+    Authorization: `Nostr ${token}`,
+    'Content-Type': file.type || 'application/octet-stream',
+    'X-SHA-256': hash,
+  },
+  body: bytes,
+})
+
+const descriptor = await res.json()
+```
+
+Use `descriptor.url` in notes, `imeta` tags, or kind `1063` file metadata.
+
+## Client checklist
+
+- Hash the exact bytes you upload.
+- Keep auth tokens short-lived.
+- Scope tokens with `server` and `x` when possible.
+- After upload, publish the returned URL; do not invent a path.
+- On download, check SHA-256 before rendering untrusted media.
+
+<!-- source: contextvm-llms.txt -->
+
+# ContextVM, Nostr MCP, and DVM Patterns
+
+ContextVM uses Nostr as a transport for the Model Context Protocol (MCP). JSON-RPC MCP messages travel inside Nostr events. Spec and SDK: [ContextVM docs](https://docs.contextvm.org/), [`@contextvm/sdk`](https://www.npmjs.com/package/@contextvm/sdk).
+
+NIP-90 Data Vending Machines are a separate, older job market. NIP-90 is marked `unrecommended` in the NIPs repository. Prefer ContextVM or a use-case-specific protocol for new agent and tool work.
+
+## ContextVM transport
+
+- MCP payloads stay standard JSON-RPC in the event `content`.
+- Direct plaintext ContextVM traffic uses ephemeral kind `25910`.
+- Encrypted traffic uses gift wrap kinds `1059` or `21059`.
+- `p` tags address the peer. `e` tags correlate responses with requests.
+- Discovery announcements use kinds `11316` through `11320`.
+- Relay reachability uses NIP-65 kind `10002` (CEP-17).
+
+Actors: MCP servers with a Nostr key, MCP clients with a Nostr key, and ordinary relays.
+
+## TypeScript SDK (`@contextvm/sdk` 0.14.5)
+
+```bash
+npm install @contextvm/sdk @modelcontextprotocol/sdk
+```
+
+Client:
+
+```typescript
+import { Client } from '@modelcontextprotocol/sdk/client'
+import {
+  ApplesauceRelayPool,
+  EncryptionMode,
+  NostrClientTransport,
+  PrivateKeySigner,
+} from '@contextvm/sdk'
+
+const signer = new PrivateKeySigner('<hex-secret-key>')
+const transport = new NostrClientTransport({
+  signer,
+  relayHandler: new ApplesauceRelayPool(['wss://relay.damus.io']),
+  serverPubkey: 'npub1...',
+  encryptionMode: EncryptionMode.OPTIONAL,
+})
+
+const client = new Client({ name: 'demo-client', version: '1.0.0' })
+await client.connect(transport)
+const tools = await client.listTools()
+```
+
+`serverPubkey` accepts hex, `npub`, or `nprofile`. If `relayHandler` is omitted, the client can resolve relays from `nprofile` hints or CEP-17 kind `10002` discovery.
+
+Server:
+
+```typescript
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { NostrServerTransport, PrivateKeySigner } from '@contextvm/sdk'
+
+const server = new McpServer({ name: 'demo-server', version: '1.0.0' })
+const transport = new NostrServerTransport({
+  signer: new PrivateKeySigner('<hex-secret-key>'),
+  relayHandler: ['wss://relay.damus.io'],
+  isAnnouncedServer: true,
+  publishRelayList: true,
+})
+await server.connect(transport)
+```
+
+Bridges:
+
+- `NostrMCPGateway` exposes an existing MCP server on Nostr.
+- `NostrMCPProxy` lets a conventional MCP client talk to a remote ContextVM server.
+
+Rust applications typically attach `NostrClientTransport` or `NostrServerTransport` to `rmcp` with `ServiceExt`. Crate: `contextvm-sdk`.
+
+## NIP-90 DVM flow (legacy)
+
+Kinds:
+
+- `5000-5999` job request
+- `6000-6999` job result (`result kind = request kind + 1000`)
+- `7000` job feedback
+
+Request tags may include `i` (input), `output`, `param`, `relays`, `bid` (millisats), and `p` (preferred providers). Results tag `request`, `e`, `p`, and optional `amount`. Feedback `status` values include `payment-required`, `processing`, `error`, `success`, and `partial`.
+
+Providers may advertise supported job kinds with NIP-89 kind `31990`.
+
+Use NIP-90 only when integrating with an existing DVM marketplace. For new MCP tools on Nostr, use ContextVM.
+
+## Implementation rules
+
+- Treat relay data as untrusted. Verify signatures.
+- Do not put secret keys in prompts or client bundles.
+- Prefer encryption for private tool traffic.
+- Keep announcement relays and operational relays distinct: bootstrap relays find metadata; kind `10002` lists the operational set.
+- Bound subscriptions. Kind `25910` is ephemeral, so clients must be online to receive it.
+
+<!-- source: typescript/nostr-tools-llms.txt -->
+
+# nostr-tools v2 / @nostr/tools
+
+Low-level TypeScript library for Nostr clients. Current release used here: `nostr-tools@2.27.0` on npm and `@nostr/tools@2.27.0` on JSR. Docs: [JSR](https://jsr.io/@nostr/tools), [GitHub](https://github.com/nbd-wtf/nostr-tools).
+
+```bash
+npm install nostr-tools
+# or
+npx jsr add @nostr/tools
+```
+
+npm imports below use `nostr-tools/...`. JSR imports use `@nostr/tools/...` with the same subpaths.
+
+## Keys and events
+
+```javascript
+import { generateSecretKey, getPublicKey, finalizeEvent, verifyEvent } from 'nostr-tools/pure'
+import { bytesToHex } from '@noble/hashes/utils.js'
+
+const sk = generateSecretKey()          // Uint8Array
+const pk = getPublicKey(sk)             // hex
+const event = finalizeEvent({
+  kind: 1,
+  created_at: Math.floor(Date.now() / 1000),
+  tags: [],
+  content: 'hello',
+}, sk)
+
+verifyEvent(event)
+bytesToHex(sk)
+```
+
+`finalizeEvent` sets `pubkey`, `id`, and `sig`.
+
+## Relays
+
+Always prefer `SimplePool`. In Node.js, install `ws` and call `useWebSocketImplementation(WebSocket)`.
+
+```javascript
+import { SimplePool } from 'nostr-tools/pool'
+import { useWebSocketImplementation } from 'nostr-tools/pool'
+import WebSocket from 'ws'
+
+useWebSocketImplementation(WebSocket)
+
+const pool = new SimplePool()
+const relays = ['wss://relay.damus.io', 'wss://nos.lol']
+
+const events = await pool.querySync(relays, { kinds: [1], limit: 10 })
+const one = await pool.get(relays, { ids: ['<64-char hex>'] })
+
+const sub = pool.subscribe(relays, { kinds: [1], authors: [pk] }, {
+  onevent(event) { console.log(event.id) },
+})
+
+await Promise.any(pool.publish(relays, event))
+sub.close()
+pool.close(relays)
+```
+
+NIP-42: `subscribeMany`, `subscribeManyEose`, and `subscribeEose` accept `onauth`.
+
+## NIP-19, NIP-05, NIP-44, NIP-17, NIP-46
+
+```javascript
+import * as nip19 from 'nostr-tools/nip19'
+import { queryProfile } from 'nostr-tools/nip05'
+import * as nip44 from 'nostr-tools/nip44'
+import * as nip17 from 'nostr-tools/nip17'
+import { BunkerSigner, parseBunkerInput } from 'nostr-tools/nip46'
+
+nip19.npubEncode(pk)
+nip19.decode(nip19.nsecEncode(sk))
+
+await queryProfile('bob@example.com')
+
+const key = nip44.v2.utils.getConversationKey(sk, recipientPk)
+nip44.v2.encrypt('secret', key)
+
+const wrap = nip17.wrapEvent(sk, { publicKey: recipientPk }, 'hello')
+
+const pointer = await parseBunkerInput('bunker://<pubkey>?relay=wss://relay.example.com')
+const bunker = BunkerSigner.fromBunker(generateSecretKey(), pointer, { pool })
+await bunker.connect()
+await bunker.signEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [], content: 'via bunker' })
+```
+
+Client-initiated NIP-46 uses `createNostrConnectURI` and `await BunkerSigner.fromURI(...)`.
+
+## Browser NIP-07
+
+```javascript
+import { SimplePool } from 'nostr-tools/pool'
+
+const pubkey = await window.nostr.getPublicKey()
+const signed = await window.nostr.signEvent({
+  kind: 1,
+  created_at: Math.floor(Date.now() / 1000),
+  tags: [],
+  content: 'signed in the extension',
+})
+```
+
+## Rules
+
+- Filters and events use hex, never `npub` or `note`.
+- Verify events. Relays can lie or go offline.
+- Prefer NIP-44 and NIP-17. Kind `4` / NIP-04 is deprecated.
+- Keep secret keys out of frontend source. Use NIP-07 or NIP-46 in browsers.
+
+<!-- source: typescript/ndk-llms.txt -->
+
+# NDK (Nostr Development Kit)
+
+Higher-level TypeScript client with signers, cache adapters, and outbox support. Current release used here: `@nostr-dev-kit/ndk@3.0.3`. Docs: [ndk.fyi](https://ndk.fyi).
+
+```bash
+npm install @nostr-dev-kit/ndk
+```
+
+Enable AI guardrails while generating or debugging. They catch bech32 values in filters, missing fields, and similar mistakes. Disable them in production.
+
+## Hello world
+
+```typescript
+import NDK, { NDKEvent, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk'
+
+const signer = NDKPrivateKeySigner.generate()
+const ndk = new NDK({
+  explicitRelayUrls: ['wss://relay.primal.net'],
+  signer,
+  aiGuardrails: true,
+})
+
+await ndk.connect()
+
+const event = new NDKEvent(ndk, { kind: 1, content: 'Hello Nostr via NDK!' })
+await event.sign()
+await event.publish()
+
+const notes = await ndk.fetchEvents({ kinds: [1], limit: 10 })
+```
+
+`NDKPrivateKeySigner` accepts hex or `nsec`. Do not decode `nsec` before passing it in.
+
+## Signers
+
+```typescript
+import NDK, { NDKNip07Signer, NDKNip46Signer, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk'
+
+const nip07 = new NDKNip07Signer()
+await nip07.blockUntilReady()
+
+const local = new NDKPrivateKeySigner('nsec1...')
+```
+
+Use `NDKNip07Signer` in browsers. Use `NDKNip46Signer` for bunkers. Use `NDKPrivateKeySigner` only in trusted local or server environments.
+
+NIP-49: `signer.encryptToNcryptsec(password)` and `NDKPrivateKeySigner.fromNcryptsec(ncryptsec, password)`.
+
+## Subscriptions
+
+Pass handlers as the third argument so events are not missed:
+
+```typescript
+ndk.subscribe(
+  { kinds: [1], authors: [pubkeyHex] },
+  { closeOnEose: true },
+  {
+    onEvent: (event) => console.log(event.id),
+    onEose: () => console.log('eose'),
+  },
+)
+```
+
+Filters use hex pubkeys and event IDs.
+
+## Wallets
+
+NIP-47 lives in `@nostr-dev-kit/ndk-wallet`:
+
+```typescript
+import { NDKNWCWallet } from '@nostr-dev-kit/ndk-wallet'
+
+const wallet = new NDKNWCWallet(ndk, {
+  pairingCode: 'nostr+walletconnect://...',
+})
+ndk.wallet = wallet
+```
+
+## Rules
+
+- Construct `NDK` with at least one relay URL or an outbox configuration.
+- Call `connect()` before fetch or publish.
+- Keep `aiGuardrails` on during development.
+- Do not put `npub` / `note` strings in filters.
+
+<!-- source: rust/nostr-sdk-llms.txt -->
+
+# Rust nostr-sdk 0.45
+
+Nostr Dev Kit (formerly rust-nostr) client SDK. Current crate line: `nostr-sdk` 0.45. Requires Rust 1.85 or later. Docs: [doc.nostrdevkit.org](https://doc.nostrdevkit.org/), [docs.rs/nostr-sdk](https://docs.rs/nostr-sdk).
+
+```toml
+[dependencies]
+nostr-sdk = "0.45"
+tokio = { version = "1", features = ["full"] }
+```
+
+## Hello world
+
+```rust
+use nostr_sdk::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let keys = Keys::generate();
+    let client = Client::default();
+
+    client.add_relay("wss://relay.damus.io").await?;
+    client.connect().await;
+
+    let event = EventBuilder::new(Kind::TextNote, "Hello from Nostr Dev Kit!")
+        .finalize(&keys)?;
+    let output = client.send_event(&event).await?;
+    println!("Published {} to {:?}", output.id(), output.success);
+    Ok(())
+}
+```
+
+0.45 changes that matter:
+
+- `Client` no longer takes a signer in `Client::new`.
+- Sign locally with `EventBuilder::finalize(&keys)`, then `client.send_event(&event)`.
+- `Client::send_event_builder` and `Client::signer` were removed.
+- NIP-42 uses `SignerAuthenticator` and `Client::builder().authenticator(...)`.
+
+## Keys, events, filters
+
+```rust
+use nostr::prelude::*;
+
+let keys = Keys::generate();
+let event = EventBuilder::new(Kind::TextNote, "Hello, Nostr!").finalize(&keys)?;
+event.verify()?;
+
+let filter = Filter::new()
+    .author(keys.public_key())
+    .kind(Kind::TextNote)
+    .limit(20);
+```
+
+Parse keys with `Keys::parse("nsec1...")` or hex. Display with `to_bech32()`. Protocol fields stay hex.
+
+## Fetch and stream
+
+```rust
+use std::time::Duration;
+use nostr_sdk::prelude::*;
+
+let events = client
+    .fetch_events(Filter::new().kind(Kind::TextNote).limit(20))
+    .timeout(Duration::from_secs(10))
+    .await?;
+
+let mut stream = client
+    .stream_events(Filter::new().kind(Kind::TextNote).limit(20))
+    .timeout(Duration::from_secs(10))
+    .await?;
+
+while let Some((relay_url, result)) = stream.next().await {
+    match result {
+        Ok(event) => println!("{relay_url}: {}", event.as_json()),
+        Err(error) => eprintln!("{relay_url}: {error}"),
+    }
+}
+```
+
+Live updates: create `client.notifications()` first, then `client.subscribe(filter)`.
+
+## NIP-42
+
+```rust
+let keys = Keys::parse("nsec1...")?;
+let authenticator = SignerAuthenticator::new(keys.clone());
+let client = Client::builder().authenticator(authenticator).build();
+```
+
+## Related crates
+
+- `nostr` for protocol types without networking
+- `nwc` for NIP-47
+- `nostr-blossom` for Blossom uploads
+- `nostr-connect` for NIP-46
+
+The libraries are alpha. Pin a minor version and re-check the changelog before upgrading.
+
+<!-- source: python/nostr-sdk-llms.txt -->
+
+# Python nostr-sdk 0.45
+
+Python bindings for Nostr Dev Kit. Current package used here: `nostr-sdk==0.45.2`. Requires Python 3.9+. Docs: [doc.nostrdevkit.org](https://doc.nostrdevkit.org/), [PyPI](https://pypi.org/project/nostr-sdk/).
+
+```bash
+pip install nostr-sdk==0.45.2
+```
+
+## Hello world
+
+```python
+import asyncio
+from nostr_sdk import Client, EventBuilder, Kind, KindStandard, Keys, RelayUrl
+
+async def main() -> None:
+    keys = Keys.generate()
+    client = Client()
+    await client.add_relay(RelayUrl.parse("wss://relay.damus.io"))
+    await client.connect()
+
+    event = EventBuilder(
+        Kind.from_std(KindStandard.TEXT_NOTE),
+        "Hello from Nostr Dev Kit!",
+    ).finalize(keys)
+    output = await client.send_event(event)
+    print(f"Published {output.id.to_bech32()} to {output.success}")
+
+asyncio.run(main())
+```
+
+0.45 changes that matter:
+
+- `Client()` takes no signer.
+- Sign with `EventBuilder(...).finalize(keys)`, then `send_event(event)`.
+- Reads use `ReqTarget`, not a bare filter list.
+- `RelayUrl.parse(...)` is required for relay URLs.
+
+## Filters and reads
+
+```python
+from datetime import timedelta
+from nostr_sdk import Filter, Kind, KindStandard, ReqTarget, Timestamp
+
+filter = (
+    Filter()
+    .kind(Kind.from_std(KindStandard.TEXT_NOTE))
+    .since(Timestamp.now())
+    .limit(20)
+)
+
+events = await client.fetch_events(
+    ReqTarget.auto([filter]),
+    timeout=timedelta(seconds=10),
+)
+
+stream = await client.stream_events(
+    ReqTarget.auto([filter]),
+    timeout=timedelta(seconds=10),
+)
+while item := await stream.next():
+    if item.event is not None:
+        print(item.event.as_json())
+```
+
+Live subscription:
+
+```python
+from nostr_sdk import ClientNotification
+
+notifications = client.notifications()
+subscription = await client.subscribe(ReqTarget.auto([filter]))
+while notification := await notifications.next():
+    if isinstance(notification, ClientNotification.NEW_EVENT):
+        if notification.subscription_id == subscription.id:
+            print(notification.event.content())
+            break
+await client.unsubscribe(subscription.id)
+```
+
+Create the notification stream before `subscribe`.
+
+## Metadata, NIP-44, NWC
+
+```python
+from nostr_sdk import Metadata, NostrWalletConnect, NostrWalletConnectUri
+
+keys = Keys.generate()
+peer = Keys.generate().public_key()
+ciphertext = keys.nip44_encrypt(peer, "secret")
+
+metadata = Metadata.from_json('{"name":"alice","about":"hi"}')
+event = metadata.finalize(keys)
+
+uri = NostrWalletConnectUri.parse("nostr+walletconnect://...")
+nwc = NostrWalletConnect(uri)
+balance = await nwc.get_balance()
+```
+
+`Metadata()` has no default constructor. Use `from_json`.
+
+## Rules
+
+- Use `KindStandard.TEXT_NOTE` in Python, not the JavaScript `TextNote` spelling.
+- Bound queries with kind, author, and limit.
+- Keep `nsec` values out of logs and client-side web code.
+- The bindings are alpha. Pin the version.
+
+<!-- source: go/nostr-llms.txt -->
+
+# Go: fiatjaf.com/nostr
+
+Current Go library for Nostr clients and relays. `github.com/nbd-wtf/go-nostr` is archived. New code should use `fiatjaf.com/nostr`. Docs: [pkg.go.dev/fiatjaf.com/nostr](https://pkg.go.dev/fiatjaf.com/nostr).
+
+The module currently requires a recent Go toolchain (Go 1.25+ as of the December 2026 module).
+
+```bash
+go get fiatjaf.com/nostr
+```
+
+## Hello world
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/nip19"
+)
+
+func main() {
+	ctx := context.Background()
+	sk := nostr.Generate()
+	pk := sk.Public()
+
+	evt := nostr.Event{
+		PubKey:    pk,
+		CreatedAt: nostr.Now(),
+		Kind:      nostr.KindTextNote,
+		Tags:      nostr.Tags{},
+		Content:   "Hello from fiatjaf.com/nostr",
+	}
+	if err := evt.Sign(sk); err != nil {
+		panic(err)
+	}
+
+	pool := nostr.NewPool()
+	relays := []string{"wss://relay.damus.io", "wss://nos.lol"}
+	for res := range pool.PublishMany(ctx, relays, evt) {
+		if res.Error != nil {
+			fmt.Println("failed", res.RelayURL, res.Error)
+			continue
+		}
+		fmt.Println("published", res.RelayURL, nip19.EncodeNpub(pk))
+	}
+}
+```
+
+`Event.Sign` sets `ID`, `PubKey`, and `Sig`. Check `evt.VerifySignature()` on events received from relays.
+
+## Query
+
+```go
+filter := nostr.Filter{
+	Kinds: []nostr.Kind{nostr.KindTextNote},
+	Limit: 10,
+}
+
+for ie := range pool.FetchMany(ctx, relays, filter, nostr.SubscriptionOptions{}) {
+	fmt.Println(ie.Relay, ie.Event.Content)
+}
+```
+
+`FetchMany` ends at EOSE. `SubscribeMany` stays open. `QuerySingle` returns one event.
+
+Parse hex pubkeys with `nostr.PubKeyFromHex`. Encode display strings with `nip19.EncodeNpub`, `EncodeNsec`, `EncodeNevent`, `EncodeNprofile`, and `EncodeNaddr`. Decode with `nip19.Decode`.
+
+## NIP-42
+
+Set `pool.AuthRequiredHandler` to a function that signs the kind `22242` auth event. The pool calls it when a relay returns `auth-required:`.
+
+## Rules
+
+- Use hex in events and filters.
+- Always check `Sign` and publish errors. Public relays fail independently.
+- Do not use the archived `nbd-wtf/go-nostr` import path in new projects.
+- Bound filters with kinds and `Limit`.
+
+<!-- source: rust-nostr/js-llms.txt -->
+
+# Nostr Dev Kit JavaScript / TypeScript bindings
+
+These bindings replace the deprecated `@rust-nostr/nostr-sdk` package. Current packages, version 0.45.2 unless noted:
+
+- Node.js 20+: `@nostrdevkit/nostr-sdk-node`
+- Browsers: `@nostrdevkit/nostr-sdk-web`
+- React Native 0.76+: `@nostrdevkit/nostr-sdk-react-native` (0.45.1)
+
+Docs: [doc.nostrdevkit.org](https://doc.nostrdevkit.org/).
+
+```bash
+npm install @nostrdevkit/nostr-sdk-node
+```
+
+For most TypeScript apps, `nostr-tools` or NDK is simpler. Use these bindings when you want the Rust SDK behavior in JS.
+
+## Node.js hello world
+
+```javascript
+import {
+  Client,
+  EventBuilder,
+  Filter,
+  Kind,
+  KindStandard,
+  Keys,
+  RelayUrl,
+  ReqTarget,
+} from '@nostrdevkit/nostr-sdk-node'
+
+const keys = Keys.generate()
+const client = new Client()
+await client.addRelay(RelayUrl.parse('wss://relay.damus.io'))
+await client.connect()
+
+const event = new EventBuilder(
+  Kind.fromStd(KindStandard.TextNote),
+  'Hello from Nostr Dev Kit!',
+).finalize(keys)
+
+const output = await client.sendEvent(event)
+console.log(output.id.toBech32(), output.success)
+
+const filter = new Filter()
+  .kind(Kind.fromStd(KindStandard.TextNote))
+  .limit(20n)
+const events = await client.fetchEvents(ReqTarget.auto([filter]))
+```
+
+JavaScript notes:
+
+- `KindStandard.TextNote`, not `TEXT_NOTE`
+- `Filter.limit` takes a bigint (`20n`)
+- Web builds must `await uniffiInitAsync()` after importing `@nostrdevkit/nostr-sdk-web`
+
+## Keys
+
+```javascript
+const keys = Keys.generate()
+keys.publicKey().toBech32()
+keys.secretKey().toBech32()
+Keys.parse('nsec1...')
+```
+
+The libraries are alpha. Pin the package version.
+
+<!-- source: rust-nostr/python-llms.txt -->
+
+# Nostr Dev Kit Python bindings
+
+This file is the language-binding companion to [`python/nostr-sdk-llms.txt`](../python/nostr-sdk-llms.txt). Package: `nostr-sdk` 0.45.2. The project is now Nostr Dev Kit; older rust-nostr 0.44 examples that call `Client(signer)`, `send_event_builder`, or `fetch_events([filter], timeout)` do not match 0.45.
+
+```bash
+pip install nostr-sdk==0.45.2
+```
+
+## Publish
+
+```python
+import asyncio
+from nostr_sdk import Client, EventBuilder, Kind, KindStandard, Keys, RelayUrl
+
+async def main() -> None:
+    keys = Keys.generate()
+    client = Client()
+    await client.add_relay(RelayUrl.parse("wss://relay.damus.io"))
+    await client.connect()
+
+    event = (
+        EventBuilder(Kind.from_std(KindStandard.TEXT_NOTE), "Hello from Python")
+        .finalize(keys)
+    )
+    output = await client.send_event(event)
+    print(output.id.to_bech32(), output.success)
+
+asyncio.run(main())
+```
+
+## Read
+
+```python
+from datetime import timedelta
+from nostr_sdk import Filter, Kind, KindStandard, ReqTarget
+
+filter = Filter().kind(Kind.from_std(KindStandard.TEXT_NOTE)).limit(20)
+events = await client.fetch_events(
+    ReqTarget.auto([filter]),
+    timeout=timedelta(seconds=10),
+)
+```
+
+Use `stream_events` when you want results as they arrive. Use `notifications()` plus `subscribe` for live updates, and open the notification stream first.
+
+## Other verified 0.45 APIs
+
+- `Keys.parse`, `Keys.from_mnemonic`, `keys.public_key()`, `keys.secret_key()`
+- `keys.nip44_encrypt(pubkey, plaintext)` / `keys.nip44_decrypt(pubkey, payload)`
+- `Metadata.from_json(...)` then `metadata.finalize(keys)`
+- `PublicKey.parse("npub1...")`
+- `NostrWalletConnectUri.parse(uri)` and `NostrWalletConnect(uri)`
+- `UnwrappedGift` and `nip59_make_gift_wrap` for NIP-59
+
+If a custom database, websocket, or admission policy fails with `no running event loop`, call `uniffi_set_event_loop` from inside the running async entry point.
+
+See the full Python guide for fetch, stream, NWC, and subscription details.
+
+<!-- source: rust-nostr/swift-llms.txt -->
+
+# Nostr Dev Kit Swift bindings
+
+Swift package for the Nostr SDK. Current package used here: `nostr-sdk-swift` 0.45.1. Docs: [doc.nostrdevkit.org](https://doc.nostrdevkit.org/install.html).
+
+```swift
+.package(url: "https://github.com/nostrdevkit/nostr-sdk-swift", exact: "0.45.1")
+```
+
+Supported platforms include iOS 14+ and macOS 12+. Import `NostrSDK`.
+
+## Hello world
+
+```swift
+import Foundation
+import NostrSDK
+
+func publishHello() async throws {
+    let keys = Keys.generate()
+    let client = Client()
+
+    let relay = try RelayUrl.parse(url: "wss://relay.damus.io")
+    _ = try await client.addRelay(url: relay)
+    await client.connect()
+
+    let event = try EventBuilder(
+        kind: Kind.fromStd(e: .textNote),
+        content: "Hello from Nostr Dev Kit!"
+    ).finalize(signer: keys)
+    let output = try await client.sendEvent(event: event)
+    print("Published \(try output.id.toBech32()) to \(output.success)")
+}
+```
+
+0.45 changes that matter:
+
+- `Client()` takes no signer.
+- Build with `EventBuilder(kind:content:)`, then `finalize(signer:)`.
+- Reads use `ReqTarget.auto(filters:)`.
+- Older examples that call `EventBuilder.textNote`, `sendEventBuilder`, or `Client(signer:)` are stale.
+
+## Read
+
+```swift
+let filter = Filter()
+    .kind(kind: Kind.fromStd(e: .textNote))
+    .limit(limit: 20)
+
+let events = try await client.fetchEvents(
+    target: ReqTarget.auto(filters: [filter]),
+    timeout: 10.0
+)
+
+let stream = try await client.streamEvents(
+    target: ReqTarget.auto(filters: [filter]),
+    timeout: 10.0
+)
+while let item = await stream.next() {
+    if let event = item.event {
+        print(try event.asJson())
+    }
+}
+```
+
+Live updates: create `client.notifications()` first, then `subscribe`.
+
+## Keys and metadata
+
+```swift
+let keys = try Keys.parse(secretKey: "nsec1...")
+print(try keys.publicKey().toBech32())
+
+let metadata = try Metadata.fromJson(json: "{\"name\":\"alice\"}")
+let event = try metadata.finalize(signer: keys)
+```
+
+The bindings are alpha. Pin the package version.

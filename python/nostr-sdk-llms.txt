@@ -1,0 +1,106 @@
+# Python nostr-sdk 0.45
+
+Python bindings for Nostr Dev Kit. Current package used here: `nostr-sdk==0.45.2`. Requires Python 3.9+. Docs: [doc.nostrdevkit.org](https://doc.nostrdevkit.org/), [PyPI](https://pypi.org/project/nostr-sdk/).
+
+```bash
+pip install nostr-sdk==0.45.2
+```
+
+## Hello world
+
+```python
+import asyncio
+from nostr_sdk import Client, EventBuilder, Kind, KindStandard, Keys, RelayUrl
+
+async def main() -> None:
+    keys = Keys.generate()
+    client = Client()
+    await client.add_relay(RelayUrl.parse("wss://relay.damus.io"))
+    await client.connect()
+
+    event = EventBuilder(
+        Kind.from_std(KindStandard.TEXT_NOTE),
+        "Hello from Nostr Dev Kit!",
+    ).finalize(keys)
+    output = await client.send_event(event)
+    print(f"Published {output.id.to_bech32()} to {output.success}")
+
+asyncio.run(main())
+```
+
+0.45 changes that matter:
+
+- `Client()` takes no signer.
+- Sign with `EventBuilder(...).finalize(keys)`, then `send_event(event)`.
+- Reads use `ReqTarget`, not a bare filter list.
+- `RelayUrl.parse(...)` is required for relay URLs.
+
+## Filters and reads
+
+```python
+from datetime import timedelta
+from nostr_sdk import Filter, Kind, KindStandard, ReqTarget, Timestamp
+
+filter = (
+    Filter()
+    .kind(Kind.from_std(KindStandard.TEXT_NOTE))
+    .since(Timestamp.now())
+    .limit(20)
+)
+
+events = await client.fetch_events(
+    ReqTarget.auto([filter]),
+    timeout=timedelta(seconds=10),
+)
+
+stream = await client.stream_events(
+    ReqTarget.auto([filter]),
+    timeout=timedelta(seconds=10),
+)
+while item := await stream.next():
+    if item.event is not None:
+        print(item.event.as_json())
+```
+
+Live subscription:
+
+```python
+from nostr_sdk import ClientNotification
+
+notifications = client.notifications()
+subscription = await client.subscribe(ReqTarget.auto([filter]))
+while notification := await notifications.next():
+    if isinstance(notification, ClientNotification.NEW_EVENT):
+        if notification.subscription_id == subscription.id:
+            print(notification.event.content())
+            break
+await client.unsubscribe(subscription.id)
+```
+
+Create the notification stream before `subscribe`.
+
+## Metadata, NIP-44, NWC
+
+```python
+from nostr_sdk import Metadata, NostrWalletConnect, NostrWalletConnectUri
+
+keys = Keys.generate()
+peer = Keys.generate().public_key()
+ciphertext = keys.nip44_encrypt(peer, "secret")
+
+metadata = Metadata.from_json('{"name":"alice","about":"hi"}')
+event = metadata.finalize(keys)
+
+uri = NostrWalletConnectUri.parse("nostr+walletconnect://...")
+nwc = NostrWalletConnect(uri)
+balance = await nwc.get_balance()
+```
+
+`Metadata()` has no default constructor. Use `from_json`.
+
+## Rules
+
+- Use `KindStandard.TEXT_NOTE` in Python, not the JavaScript `TextNote` spelling.
+- Bound queries with kind, author, and limit.
+- Keep `nsec` values out of logs and client-side web code.
+- The bindings are alpha. Pin the version.

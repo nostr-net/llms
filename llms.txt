@@ -1,0 +1,29 @@
+# Nostr llms.txt
+
+> Context files that give coding agents enough protocol and SDK detail to build one-shot Nostr applications.
+
+Base URL: https://raw.githubusercontent.com/nostr-net/llms/main/
+
+Use hex in protocol messages. Prefer NIP-44, NIP-17, NIP-07 or NIP-46, NIP-65 outbox routing, and Blossom for media. Pin SDK versions. Verify event IDs and signatures.
+
+## Protocol
+
+- [Core NIPs cheat sheet](nips/core-llms.txt): NIP-01, 05, 07, 19, 42, 44, 46, 47, 57, 59, and 65
+- [Condensed NIPs catalog](nips-llms.txt): Broader NIP index, including deprecated specs
+- [Blossom media](blossom-llms.txt): BUD-01 retrieval, BUD-02 upload, BUD-11 auth, NIP-B7
+- [ContextVM and DVMs](contextvm-llms.txt): MCP over Nostr, plus legacy NIP-90 notes
+
+## SDKs
+
+- [TypeScript nostr-tools](typescript/nostr-tools-llms.txt): nostr-tools 2.27 / @nostr/tools
+- [TypeScript NDK](typescript/ndk-llms.txt): @nostr-dev-kit/ndk 3.0.3
+- [Rust nostr-sdk](rust/nostr-sdk-llms.txt): nostr-sdk 0.45
+- [Python nostr-sdk](python/nostr-sdk-llms.txt): Python bindings 0.45.2
+- [Go fiatjaf.com/nostr](go/nostr-llms.txt): Current Go library
+- [Nostr Dev Kit JS bindings](rust-nostr/js-llms.txt): @nostrdevkit/nostr-sdk-node and web packages
+- [Nostr Dev Kit Python bindings](rust-nostr/python-llms.txt): 0.45 migration notes
+- [Nostr Dev Kit Swift bindings](rust-nostr/swift-llms.txt): nostr-sdk-swift 0.45.1
+
+## Optional
+
+- [Full bundle](llms-full.txt): Concatenated copy of every guide above

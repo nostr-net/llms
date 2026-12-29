@@ -1,0 +1,108 @@
+# nostr-tools v2 / @nostr/tools
+
+Low-level TypeScript library for Nostr clients. Current release used here: `nostr-tools@2.27.0` on npm and `@nostr/tools@2.27.0` on JSR. Docs: [JSR](https://jsr.io/@nostr/tools), [GitHub](https://github.com/nbd-wtf/nostr-tools).
+
+```bash
+npm install nostr-tools
+# or
+npx jsr add @nostr/tools
+```
+
+npm imports below use `nostr-tools/...`. JSR imports use `@nostr/tools/...` with the same subpaths.
+
+## Keys and events
+
+```javascript
+import { generateSecretKey, getPublicKey, finalizeEvent, verifyEvent } from 'nostr-tools/pure'
+import { bytesToHex } from '@noble/hashes/utils.js'
+
+const sk = generateSecretKey()          // Uint8Array
+const pk = getPublicKey(sk)             // hex
+const event = finalizeEvent({
+  kind: 1,
+  created_at: Math.floor(Date.now() / 1000),
+  tags: [],
+  content: 'hello',
+}, sk)
+
+verifyEvent(event)
+bytesToHex(sk)
+```
+
+`finalizeEvent` sets `pubkey`, `id`, and `sig`.
+
+## Relays
+
+Always prefer `SimplePool`. In Node.js, install `ws` and call `useWebSocketImplementation(WebSocket)`.
+
+```javascript
+import { SimplePool } from 'nostr-tools/pool'
+import { useWebSocketImplementation } from 'nostr-tools/pool'
+import WebSocket from 'ws'
+
+useWebSocketImplementation(WebSocket)
+
+const pool = new SimplePool()
+const relays = ['wss://relay.damus.io', 'wss://nos.lol']
+
+const events = await pool.querySync(relays, { kinds: [1], limit: 10 })
+const one = await pool.get(relays, { ids: ['<64-char hex>'] })
+
+const sub = pool.subscribe(relays, { kinds: [1], authors: [pk] }, {
+  onevent(event) { console.log(event.id) },
+})
+
+await Promise.any(pool.publish(relays, event))
+sub.close()
+pool.close(relays)
+```
+
+NIP-42: `subscribeMany`, `subscribeManyEose`, and `subscribeEose` accept `onauth`.
+
+## NIP-19, NIP-05, NIP-44, NIP-17, NIP-46
+
+```javascript
+import * as nip19 from 'nostr-tools/nip19'
+import { queryProfile } from 'nostr-tools/nip05'
+import * as nip44 from 'nostr-tools/nip44'
+import * as nip17 from 'nostr-tools/nip17'
+import { BunkerSigner, parseBunkerInput } from 'nostr-tools/nip46'
+
+nip19.npubEncode(pk)
+nip19.decode(nip19.nsecEncode(sk))
+
+await queryProfile('bob@example.com')
+
+const key = nip44.v2.utils.getConversationKey(sk, recipientPk)
+nip44.v2.encrypt('secret', key)
+
+const wrap = nip17.wrapEvent(sk, { publicKey: recipientPk }, 'hello')
+
+const pointer = await parseBunkerInput('bunker://<pubkey>?relay=wss://relay.example.com')
+const bunker = BunkerSigner.fromBunker(generateSecretKey(), pointer, { pool })
+await bunker.connect()
+await bunker.signEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [], content: 'via bunker' })
+```
+
+Client-initiated NIP-46 uses `createNostrConnectURI` and `await BunkerSigner.fromURI(...)`.
+
+## Browser NIP-07
+
+```javascript
+import { SimplePool } from 'nostr-tools/pool'
+
+const pubkey = await window.nostr.getPublicKey()
+const signed = await window.nostr.signEvent({
+  kind: 1,
+  created_at: Math.floor(Date.now() / 1000),
+  tags: [],
+  content: 'signed in the extension',
+})
+```
+
+## Rules
+
+- Filters and events use hex, never `npub` or `note`.
+- Verify events. Relays can lie or go offline.
+- Prefer NIP-44 and NIP-17. Kind `4` / NIP-04 is deprecated.
+- Keep secret keys out of frontend source. Use NIP-07 or NIP-46 in browsers.

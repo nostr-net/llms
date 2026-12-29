@@ -1,0 +1,93 @@
+# ContextVM, Nostr MCP, and DVM Patterns
+
+ContextVM uses Nostr as a transport for the Model Context Protocol (MCP). JSON-RPC MCP messages travel inside Nostr events. Spec and SDK: [ContextVM docs](https://docs.contextvm.org/), [`@contextvm/sdk`](https://www.npmjs.com/package/@contextvm/sdk).
+
+NIP-90 Data Vending Machines are a separate, older job market. NIP-90 is marked `unrecommended` in the NIPs repository. Prefer ContextVM or a use-case-specific protocol for new agent and tool work.
+
+## ContextVM transport
+
+- MCP payloads stay standard JSON-RPC in the event `content`.
+- Direct plaintext ContextVM traffic uses ephemeral kind `25910`.
+- Encrypted traffic uses gift wrap kinds `1059` or `21059`.
+- `p` tags address the peer. `e` tags correlate responses with requests.
+- Discovery announcements use kinds `11316` through `11320`.
+- Relay reachability uses NIP-65 kind `10002` (CEP-17).
+
+Actors: MCP servers with a Nostr key, MCP clients with a Nostr key, and ordinary relays.
+
+## TypeScript SDK (`@contextvm/sdk` 0.14.5)
+
+```bash
+npm install @contextvm/sdk @modelcontextprotocol/sdk
+```
+
+Client:
+
+```typescript
+import { Client } from '@modelcontextprotocol/sdk/client'
+import {
+  ApplesauceRelayPool,
+  EncryptionMode,
+  NostrClientTransport,
+  PrivateKeySigner,
+} from '@contextvm/sdk'
+
+const signer = new PrivateKeySigner('<hex-secret-key>')
+const transport = new NostrClientTransport({
+  signer,
+  relayHandler: new ApplesauceRelayPool(['wss://relay.damus.io']),
+  serverPubkey: 'npub1...',
+  encryptionMode: EncryptionMode.OPTIONAL,
+})
+
+const client = new Client({ name: 'demo-client', version: '1.0.0' })
+await client.connect(transport)
+const tools = await client.listTools()
+```
+
+`serverPubkey` accepts hex, `npub`, or `nprofile`. If `relayHandler` is omitted, the client can resolve relays from `nprofile` hints or CEP-17 kind `10002` discovery.
+
+Server:
+
+```typescript
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { NostrServerTransport, PrivateKeySigner } from '@contextvm/sdk'
+
+const server = new McpServer({ name: 'demo-server', version: '1.0.0' })
+const transport = new NostrServerTransport({
+  signer: new PrivateKeySigner('<hex-secret-key>'),
+  relayHandler: ['wss://relay.damus.io'],
+  isAnnouncedServer: true,
+  publishRelayList: true,
+})
+await server.connect(transport)
+```
+
+Bridges:
+
+- `NostrMCPGateway` exposes an existing MCP server on Nostr.
+- `NostrMCPProxy` lets a conventional MCP client talk to a remote ContextVM server.
+
+Rust applications typically attach `NostrClientTransport` or `NostrServerTransport` to `rmcp` with `ServiceExt`. Crate: `contextvm-sdk`.
+
+## NIP-90 DVM flow (legacy)
+
+Kinds:
+
+- `5000-5999` job request
+- `6000-6999` job result (`result kind = request kind + 1000`)
+- `7000` job feedback
+
+Request tags may include `i` (input), `output`, `param`, `relays`, `bid` (millisats), and `p` (preferred providers). Results tag `request`, `e`, `p`, and optional `amount`. Feedback `status` values include `payment-required`, `processing`, `error`, `success`, and `partial`.
+
+Providers may advertise supported job kinds with NIP-89 kind `31990`.
+
+Use NIP-90 only when integrating with an existing DVM marketplace. For new MCP tools on Nostr, use ContextVM.
+
+## Implementation rules
+
+- Treat relay data as untrusted. Verify signatures.
+- Do not put secret keys in prompts or client bundles.
+- Prefer encryption for private tool traffic.
+- Keep announcement relays and operational relays distinct: bootstrap relays find metadata; kind `10002` lists the operational set.
+- Bound subscriptions. Kind `25910` is ephemeral, so clients must be online to receive it.
