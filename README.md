@@ -67,7 +67,7 @@ python3 scripts/validate_llms.py
 python3 scripts/validate_llms.py --write
 ```
 
-`--write` regenerates `llms-full.txt`. CI runs the same check and fails if the index, bundle, or markdown structure drift.
+`--write` regenerates `llms-full.txt`. Run the same check locally; it fails if the index, bundle, or markdown structure drift.
 
 ## Protocol sources
 
