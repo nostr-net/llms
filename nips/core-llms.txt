@@ -1,0 +1,134 @@
+# Core Nostr NIPs Cheat Sheet
+
+One-shot reference for the NIPs most applications need. Protocol keys, event IDs, and signatures are lowercase hex. NIP-19 bech32 strings are for display and sharing only.
+
+Sources: [NIP-01](https://github.com/nostr-protocol/nips/blob/master/01.md), [NIP-05](https://github.com/nostr-protocol/nips/blob/master/05.md), [NIP-07](https://github.com/nostr-protocol/nips/blob/master/07.md), [NIP-19](https://github.com/nostr-protocol/nips/blob/master/19.md), [NIP-42](https://github.com/nostr-protocol/nips/blob/master/42.md), [NIP-44](https://github.com/nostr-protocol/nips/blob/master/44.md), [NIP-46](https://github.com/nostr-protocol/nips/blob/master/46.md), [NIP-47](https://github.com/nostr-protocol/nips/blob/master/47.md), [NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md), [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md), [NIP-65](https://github.com/nostr-protocol/nips/blob/master/65.md).
+
+## NIP-01: events, filters, relay messages
+
+An event is the only object on the wire:
+
+```json
+{
+  "id": "<sha256 of the serialized event>",
+  "pubkey": "<32-byte hex>",
+  "created_at": 1735689600,
+  "kind": 1,
+  "tags": [["e", "<event-id>", "wss://relay.example.com"], ["p", "<pubkey>"]],
+  "content": "hello",
+  "sig": "<64-byte hex schnorr signature>"
+}
+```
+
+Serialize `[0, pubkey, created_at, kind, tags, content]` as compact UTF-8 JSON, then SHA-256 the bytes. Sign that hash with BIP-340 schnorr over secp256k1.
+
+Kind ranges:
+
+- regular: `1000 <= n < 10000`, plus `1`, `2`, and `4..44`
+- replaceable: `10000 <= n < 20000`, plus `0` and `3`
+- ephemeral: `20000 <= n < 30000`
+- addressable: `30000 <= n < 40000`, keyed by `kind` + `pubkey` + `d` tag
+
+Client to relay: `EVENT`, `REQ`, `CLOSE`. Relay to client: `EVENT`, `OK`, `EOSE`, `CLOSED`, `NOTICE`. NIP-42 adds `AUTH`. NIP-45 adds `COUNT`.
+
+A filter ANDs its fields. Multiple filters in one `REQ` are ORed. Empty lists match nothing. `ids`, `authors`, `#e`, and `#p` must be 64-character lowercase hex. `limit` applies only to the stored-event query. `limit: 0` means "no stored events, stay subscribed".
+
+Common kinds: `0` metadata, `1` text note, `3` follow list, `5` deletion, `6` repost, `7` reaction.
+
+## NIP-05: DNS identifiers
+
+Kind `0` content may include `"nip05": "bob@example.com"`. Fetch `https://example.com/.well-known/nostr.json?name=bob`. The `names.bob` value must be the lowercase hex pubkey. Optional `relays` maps pubkey to relay URLs. Do not follow HTTP redirects. `_@example.com` may be displayed as `example.com`. Always follow the pubkey, not the identifier.
+
+## NIP-07: `window.nostr`
+
+Browser extensions expose:
+
+```javascript
+await window.nostr.getPublicKey() // hex pubkey
+await window.nostr.signEvent({ created_at, kind, tags, content })
+await window.nostr.nip44.encrypt(pubkey, plaintext) // optional
+await window.nostr.nip44.decrypt(pubkey, ciphertext) // optional
+```
+
+`nip04.encrypt` / `nip04.decrypt` are optional and deprecated. Prefer NIP-44.
+
+## NIP-19: bech32 entities
+
+- `npub` public key, `nsec` secret key, `note` event id
+- `nprofile` pubkey plus optional relay TLVs
+- `nevent` event id plus optional relays, author, kind
+- `naddr` addressable coordinate: identifier, relays, author, kind
+
+Never put bech32 strings in NIP-01 events, filters, or NIP-05 JSON.
+
+## NIP-42: relay authentication
+
+Relay: `["AUTH", "<challenge>"]`. Client replies with a signed kind `22242` event tagged `["relay", "<url>"]` and `["challenge", "<challenge>"]`. Relays answer with `OK`. Prefixes: `auth-required:` and `restricted:`. Kind `22242` is ephemeral and must not be broadcast.
+
+## NIP-44: versioned encryption
+
+Use version `0x02`: ECDH, HKDF, padding, ChaCha20, HMAC-SHA256, base64. This encrypts payloads inside signed events. It is not a drop-in replacement for NIP-04 DMs. Prefer NIP-17 for private messages.
+
+Typical library shape:
+
+```javascript
+const conversationKey = nip44.v2.utils.getConversationKey(secretKey, peerPubkeyHex)
+const payload = nip44.v2.encrypt(plaintext, conversationKey)
+const plaintext2 = nip44.v2.decrypt(payload, conversationKey)
+```
+
+## NIP-46: remote signing (bunker)
+
+Clients and bunkers exchange kind `24133` events whose content is NIP-44 encrypted JSON-RPC-like messages.
+
+Connection tokens:
+
+- bunker-initiated: `bunker://<remote-signer-pubkey>?relay=wss://...&secret=...`
+- client-initiated: `nostrconnect://<client-pubkey>?relay=wss://...&secret=...`
+
+After `connect`, call `get_public_key` to learn the user pubkey. The remote-signer pubkey and user pubkey may differ. Methods include `sign_event`, `nip44_encrypt`, `nip44_decrypt`, `ping`, `switch_relays`, and `logout`.
+
+## NIP-47: Nostr Wallet Connect
+
+Connection URI: `nostr+walletconnect://<wallet-pubkey>?relay=wss://...&secret=<client-secret-hex>`.
+
+Kinds: `13194` info, `23194` request, `23195` response. Prefer `nip44_v2`. Absence of an `encryption` tag means legacy NIP-04. Core methods: `pay_invoice`, `make_invoice`, `lookup_invoice`, `get_balance`, `get_info`. Amounts are millisatoshis.
+
+## NIP-57: Lightning zaps
+
+1. Resolve the recipient LNURL from profile `lud16` or a `zap` tag.
+2. Require `allowsNostr: true` and a valid `nostrPubkey`.
+3. Sign a kind `9734` zap request. Do not publish it to relays.
+4. GET the LNURL `callback` with `amount` (millisats), `nostr` (URI-encoded event JSON), and `lnurl`.
+5. Pay the returned bolt11 invoice.
+6. The LNURL server publishes a kind `9735` receipt to the request's `relays`.
+7. Validate receipts: receipt pubkey must equal `nostrPubkey`; invoice amount must match the request `amount` when present.
+
+## NIP-59: gift wrap
+
+Three layers:
+
+- rumor: unsigned event
+- seal: kind `13`, empty tags, NIP-44 encrypted rumor, signed by the real author
+- gift wrap: kind `1059` (stored) or `21059` (ephemeral), signed by a one-time key, `p` tag for the recipient
+
+Randomize wrapper `created_at` into the recent past. Publish wraps only to the recipient's inbox relays when possible. NIP-17 private DMs use this envelope with kind `14` rumors and kind `10050` inbox relay lists.
+
+## NIP-65: relay list and outbox model
+
+Kind `10002` advertises relays with `r` tags. No marker means read and write. `read` is where the user reads mentions. `write` is where the user publishes.
+
+Outbox rules:
+
+- to read a user's events, query that user's write relays
+- to read mentions of a user, query that user's read relays
+- to publish, send to the author's write relays and to each tagged user's read relays
+- keep lists small, typically 2-4 relays per category
+
+## Implementation rules for generated apps
+
+- Verify event IDs and signatures before trusting relay data.
+- Use hex in protocol messages.
+- Prefer NIP-44 over NIP-04, NIP-17 over kind `4` DMs, and NIP-07 or NIP-46 over pasting an `nsec` into a web app.
+- Bound every query with kinds, authors, `since`, and `limit`.
+- Treat public relays as untrusted and possibly offline.

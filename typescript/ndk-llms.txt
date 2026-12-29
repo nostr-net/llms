@@ -1,0 +1,84 @@
+# NDK (Nostr Development Kit)
+
+Higher-level TypeScript client with signers, cache adapters, and outbox support. Current release used here: `@nostr-dev-kit/ndk@3.0.3`. Docs: [ndk.fyi](https://ndk.fyi).
+
+```bash
+npm install @nostr-dev-kit/ndk
+```
+
+Enable AI guardrails while generating or debugging. They catch bech32 values in filters, missing fields, and similar mistakes. Disable them in production.
+
+## Hello world
+
+```typescript
+import NDK, { NDKEvent, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk'
+
+const signer = NDKPrivateKeySigner.generate()
+const ndk = new NDK({
+  explicitRelayUrls: ['wss://relay.primal.net'],
+  signer,
+  aiGuardrails: true,
+})
+
+await ndk.connect()
+
+const event = new NDKEvent(ndk, { kind: 1, content: 'Hello Nostr via NDK!' })
+await event.sign()
+await event.publish()
+
+const notes = await ndk.fetchEvents({ kinds: [1], limit: 10 })
+```
+
+`NDKPrivateKeySigner` accepts hex or `nsec`. Do not decode `nsec` before passing it in.
+
+## Signers
+
+```typescript
+import NDK, { NDKNip07Signer, NDKNip46Signer, NDKPrivateKeySigner } from '@nostr-dev-kit/ndk'
+
+const nip07 = new NDKNip07Signer()
+await nip07.blockUntilReady()
+
+const local = new NDKPrivateKeySigner('nsec1...')
+```
+
+Use `NDKNip07Signer` in browsers. Use `NDKNip46Signer` for bunkers. Use `NDKPrivateKeySigner` only in trusted local or server environments.
+
+NIP-49: `signer.encryptToNcryptsec(password)` and `NDKPrivateKeySigner.fromNcryptsec(ncryptsec, password)`.
+
+## Subscriptions
+
+Pass handlers as the third argument so events are not missed:
+
+```typescript
+ndk.subscribe(
+  { kinds: [1], authors: [pubkeyHex] },
+  { closeOnEose: true },
+  {
+    onEvent: (event) => console.log(event.id),
+    onEose: () => console.log('eose'),
+  },
+)
+```
+
+Filters use hex pubkeys and event IDs.
+
+## Wallets
+
+NIP-47 lives in `@nostr-dev-kit/ndk-wallet`:
+
+```typescript
+import { NDKNWCWallet } from '@nostr-dev-kit/ndk-wallet'
+
+const wallet = new NDKNWCWallet(ndk, {
+  pairingCode: 'nostr+walletconnect://...',
+})
+ndk.wallet = wallet
+```
+
+## Rules
+
+- Construct `NDK` with at least one relay URL or an outbox configuration.
+- Call `connect()` before fetch or publish.
+- Keep `aiGuardrails` on during development.
+- Do not put `npub` / `note` strings in filters.

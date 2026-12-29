@@ -1,0 +1,80 @@
+# Go: fiatjaf.com/nostr
+
+Current Go library for Nostr clients and relays. `github.com/nbd-wtf/go-nostr` is archived. New code should use `fiatjaf.com/nostr`. Docs: [pkg.go.dev/fiatjaf.com/nostr](https://pkg.go.dev/fiatjaf.com/nostr).
+
+The module currently requires a recent Go toolchain (Go 1.25+ as of the December 2026 module).
+
+```bash
+go get fiatjaf.com/nostr
+```
+
+## Hello world
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"fiatjaf.com/nostr"
+	"fiatjaf.com/nostr/nip19"
+)
+
+func main() {
+	ctx := context.Background()
+	sk := nostr.Generate()
+	pk := sk.Public()
+
+	evt := nostr.Event{
+		PubKey:    pk,
+		CreatedAt: nostr.Now(),
+		Kind:      nostr.KindTextNote,
+		Tags:      nostr.Tags{},
+		Content:   "Hello from fiatjaf.com/nostr",
+	}
+	if err := evt.Sign(sk); err != nil {
+		panic(err)
+	}
+
+	pool := nostr.NewPool()
+	relays := []string{"wss://relay.damus.io", "wss://nos.lol"}
+	for res := range pool.PublishMany(ctx, relays, evt) {
+		if res.Error != nil {
+			fmt.Println("failed", res.RelayURL, res.Error)
+			continue
+		}
+		fmt.Println("published", res.RelayURL, nip19.EncodeNpub(pk))
+	}
+}
+```
+
+`Event.Sign` sets `ID`, `PubKey`, and `Sig`. Check `evt.VerifySignature()` on events received from relays.
+
+## Query
+
+```go
+filter := nostr.Filter{
+	Kinds: []nostr.Kind{nostr.KindTextNote},
+	Limit: 10,
+}
+
+for ie := range pool.FetchMany(ctx, relays, filter, nostr.SubscriptionOptions{}) {
+	fmt.Println(ie.Relay, ie.Event.Content)
+}
+```
+
+`FetchMany` ends at EOSE. `SubscribeMany` stays open. `QuerySingle` returns one event.
+
+Parse hex pubkeys with `nostr.PubKeyFromHex`. Encode display strings with `nip19.EncodeNpub`, `EncodeNsec`, `EncodeNevent`, `EncodeNprofile`, and `EncodeNaddr`. Decode with `nip19.Decode`.
+
+## NIP-42
+
+Set `pool.AuthRequiredHandler` to a function that signs the kind `22242` auth event. The pool calls it when a relay returns `auth-required:`.
+
+## Rules
+
+- Use hex in events and filters.
+- Always check `Sign` and publish errors. Public relays fail independently.
+- Do not use the archived `nbd-wtf/go-nostr` import path in new projects.
+- Bound filters with kinds and `Limit`.

@@ -1,0 +1,97 @@
+# Rust nostr-sdk 0.45
+
+Nostr Dev Kit (formerly rust-nostr) client SDK. Current crate line: `nostr-sdk` 0.45. Requires Rust 1.85 or later. Docs: [doc.nostrdevkit.org](https://doc.nostrdevkit.org/), [docs.rs/nostr-sdk](https://docs.rs/nostr-sdk).
+
+```toml
+[dependencies]
+nostr-sdk = "0.45"
+tokio = { version = "1", features = ["full"] }
+```
+
+## Hello world
+
+```rust
+use nostr_sdk::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let keys = Keys::generate();
+    let client = Client::default();
+
+    client.add_relay("wss://relay.damus.io").await?;
+    client.connect().await;
+
+    let event = EventBuilder::new(Kind::TextNote, "Hello from Nostr Dev Kit!")
+        .finalize(&keys)?;
+    let output = client.send_event(&event).await?;
+    println!("Published {} to {:?}", output.id(), output.success);
+    Ok(())
+}
+```
+
+0.45 changes that matter:
+
+- `Client` no longer takes a signer in `Client::new`.
+- Sign locally with `EventBuilder::finalize(&keys)`, then `client.send_event(&event)`.
+- `Client::send_event_builder` and `Client::signer` were removed.
+- NIP-42 uses `SignerAuthenticator` and `Client::builder().authenticator(...)`.
+
+## Keys, events, filters
+
+```rust
+use nostr::prelude::*;
+
+let keys = Keys::generate();
+let event = EventBuilder::new(Kind::TextNote, "Hello, Nostr!").finalize(&keys)?;
+event.verify()?;
+
+let filter = Filter::new()
+    .author(keys.public_key())
+    .kind(Kind::TextNote)
+    .limit(20);
+```
+
+Parse keys with `Keys::parse("nsec1...")` or hex. Display with `to_bech32()`. Protocol fields stay hex.
+
+## Fetch and stream
+
+```rust
+use std::time::Duration;
+use nostr_sdk::prelude::*;
+
+let events = client
+    .fetch_events(Filter::new().kind(Kind::TextNote).limit(20))
+    .timeout(Duration::from_secs(10))
+    .await?;
+
+let mut stream = client
+    .stream_events(Filter::new().kind(Kind::TextNote).limit(20))
+    .timeout(Duration::from_secs(10))
+    .await?;
+
+while let Some((relay_url, result)) = stream.next().await {
+    match result {
+        Ok(event) => println!("{relay_url}: {}", event.as_json()),
+        Err(error) => eprintln!("{relay_url}: {error}"),
+    }
+}
+```
+
+Live updates: create `client.notifications()` first, then `client.subscribe(filter)`.
+
+## NIP-42
+
+```rust
+let keys = Keys::parse("nsec1...")?;
+let authenticator = SignerAuthenticator::new(keys.clone());
+let client = Client::builder().authenticator(authenticator).build();
+```
+
+## Related crates
+
+- `nostr` for protocol types without networking
+- `nwc` for NIP-47
+- `nostr-blossom` for Blossom uploads
+- `nostr-connect` for NIP-46
+
+The libraries are alpha. Pin a minor version and re-check the changelog before upgrading.
